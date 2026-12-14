@@ -321,6 +321,7 @@ function cartLines() {
   return out;
 }
 const lineTotal = l => (l.p && l.q ? l.p * l.q : 0);
+const isBreadDraft = o => o.auto === 'bread' && o.status === 'draft';   // טיוטת לחמים אוטומטית שעוד לא אושרה
 
 async function connect() {
   let db = null;
@@ -386,7 +387,7 @@ async function write(fn, okMsg) {
 function render() {
   const app = $('#app');
   if (!S.role) { app.innerHTML = loginHTML(); return; }
-  const tabs = S.role === 'mz' ? [['new', S.cart.id ? 'עריכת הזמנה' : 'הזמנה חדשה'], ['mine', 'ההזמנות שלי'], ['prices', 'מחירון']] : [['orders', 'הזמנות'], ['prices', 'מחירון']];
+  const tabs = S.role === 'mz' ? [['new', S.cart.id ? 'עריכת הזמנה' : 'הזמנה חדשה'], ['bread', 'לחמים לאישור'], ['mine', 'ההזמנות שלי'], ['prices', 'מחירון']] : [['orders', 'הזמנות'], ['prices', 'מחירון']];
   if (!S.tab || !tabs.some(t => t[0] === S.tab)) S.tab = tabs[0][0];
   app.innerHTML = `<header class="top"><div class="wrap"><div class="top-row">
       <span class="brand">הזמנות ירקות</span><span class="who">${ROLES[S.role]}</span><span class="spacer"></span>
@@ -404,6 +405,8 @@ function renderHeader() {
   info.className = 'pl-info' + (d && d < todayISO(-1) ? ' stale' : '');
   const nb = $('[data-badge="orders"]');
   if (nb) { const n = S.orders.filter(o => o.status === 'sent').length; nb.hidden = !n; nb.textContent = n; }
+  const bb = $('[data-badge="bread"]');
+  if (bb) { const n = S.orders.filter(isBreadDraft).length; bb.hidden = !n; bb.textContent = n; }
   const mb = $('[data-badge="new"]');
   if (mb) { const n = cartLines().length; mb.hidden = !n; mb.textContent = n; }
   const note = $('#dbnote');
@@ -415,7 +418,7 @@ function renderMain() {
   const m = $('#main'); if (!m) return;
   $('#bar').innerHTML = '';
   if (S.tab === 'new') return renderNew();
-  if (S.tab === 'mine' || S.tab === 'orders') return renderOrders();
+  if (S.tab === 'mine' || S.tab === 'orders' || S.tab === 'bread') return renderOrders();
   if (S.tab === 'prices') return renderPrices();
 }
 
@@ -567,13 +570,14 @@ async function submitOrder(asDraft) {
     status: asDraft ? 'draft' : 'sent',
     sentAt: asDraft ? (ex?.sentAt || null) : (ex?.sentAt || now),
     viewedAt: ex?.viewedAt || null, handledAt: null,
-    edited: !asDraft && !!(ex && ex.viewedAt)
+    edited: !asDraft && !!(ex && ex.viewedAt),
+    ...(ex?.auto ? { auto: ex.auto, autoSig: ex.autoSig || null } : {})   // טיוטת לחמים שנערכה נשארת בלשונית "לחמים לאישור"
   };
   if (!asDraft && ex?.sentAt) body.resentAt = now;
   const ok = await write(db => (S.cart.id ? db.doc('orders/' + S.cart.id) : db.collection('orders').doc()).set(body),
     asDraft ? `טיוטה ${body.num} נשמרה` : `הזמנה ${body.num} נשלחה לרכש`);
   if (!ok) return;
-  S.cart = emptyCart(); saveCart(); S.view = 'list'; S.search = ''; S.cat = 'הכל'; S.tab = 'mine'; render();
+  S.cart = emptyCart(); saveCart(); S.view = 'list'; S.search = ''; S.cat = 'הכל'; S.tab = isBreadDraft(body) ? 'bread' : 'mine'; render();
 }
 function makeNum() { const d = new Date(); return `${d.getDate()}${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`; }
 function loadOrderToCart(o, asCopy) {
@@ -628,7 +632,12 @@ async function saveSuppliers(list, msg) {
 function renderOrders() {
   if (S.openId) return renderOrderDetail();
   const buy = S.role === 'buy';
+  const bread = !buy && S.tab === 'bread';
   let list = S.orders.filter(o => !buy || o.status !== 'draft');
+  if (!buy) {     // טיוטות הלחמים שנוצרו אוטומטית מסידור הארוחות - בלשונית משלהן עד שנשלחות לרכש
+    list = list.filter(o => isBreadDraft(o) === bread);
+    if (bread) list.sort((a, b) => String(a.delivery).localeCompare(String(b.delivery)));
+  }
   if (buy) {
     if (S.buyFilter === 'open') list = list.filter(o => o.status !== 'handled');
     if (S.buyFilter === 'done') list = list.filter(o => o.status === 'handled');
@@ -638,15 +647,19 @@ function renderOrders() {
   const head = buy ? `<div class="row-flex"><div class="section-title">הזמנות ממזומ"ש</div><span class="spacer"></span>
       ${list.length ? `<button class="btn small" data-act="xlsxAll">ייצוא הרשימה לאקסל</button>` : ''}
       <div class="seg">${[['open', 'פתוחות'], ['done', 'טופלו'], ['all', 'הכל']].map(([k, l]) => `<button data-filter="${k}" aria-pressed="${S.buyFilter === k}">${l}</button>`).join('')}</div></div>`
+    : bread ? `<div class="section-title">לחמים לאישור</div>
+      <p class="muted" style="margin:0 0 10px">טיוטות שנוצרו אוטומטית מסידור הארוחות (חישוב לחמים). בדקו, ערכו אם צריך, ואשרו. אחרי השליחה ההזמנה עוברת ל"ההזמנות שלי".</p>`
     : `<div class="row-flex"><div class="section-title">ההזמנות שלי</div><span class="spacer"></span><button class="btn primary small" data-act="newOrder">הזמנה חדשה</button></div>`;
   const empty = !S.ordersLoaded && S.dbState !== 'none' ? 'טוען הזמנות…'
     : buy ? (S.buyFilter === 'open' ? 'אין הזמנות פתוחות. הזמנה חדשה ממזומ"ש תופיע כאן מיד כשתישלח.' : 'אין הזמנות להצגה.')
+    : bread ? 'אין לחמים שמחכים לאישור. טיוטות חדשות נוצרות אוטומטית בכל עדכון של סידור הארוחות.'
     : 'עדיין לא נשלחו הזמנות. התחילו בלשונית "הזמנה חדשה".';
   $('#main').innerHTML = (buy ? supplierCardHTML() : '') + head + `<div class="orders">${list.map(o => orderCard(o)).join('') || `<div class="card empty">${empty}</div>`}</div>`;
 }
 function orderCard(o) {
   const buy = S.role === 'buy';
   const acts = buy ? '' : `<div class="acts">
+      ${isBreadDraft(o) ? `<button class="btn primary small" data-act="approve" data-id="${o.id}">אישור ושליחה לרכש</button>` : ''}
       <button class="btn small" data-act="open" data-id="${o.id}">צפייה</button>
       ${o.status !== 'handled' ? `<button class="btn small" data-act="edit" data-id="${o.id}">עריכה</button>` : ''}
       <button class="btn small" data-act="copy" data-id="${o.id}">שכפול להזמנה חדשה</button>
@@ -670,7 +683,7 @@ function renderOrderDetail() {
   $('#main').innerHTML = `
     <div class="row-flex"><button class="btn small" data-act="close">→ חזרה לרשימה</button><span class="spacer"></span>
       ${buy ? `<button class="btn small" data-act="copyText" data-id="${o.id}">העתקה כטקסט</button><button class="btn small" data-act="xlsx" data-id="${o.id}">ייצוא לאקסל</button>` + (o.status === 'handled' ? `<button class="btn small" data-act="unhandle" data-id="${o.id}">החזרה לפתוחה</button>` : `<button class="btn small" data-act="handle" data-id="${o.id}">סימון כטופלה</button>`)
-        : `${o.status !== 'handled' ? `<button class="btn small" data-act="edit" data-id="${o.id}">עריכה</button>` : ''}<button class="btn small" data-act="copy" data-id="${o.id}">שכפול</button>`}
+        : `${isBreadDraft(o) ? `<button class="btn primary small" data-act="approve" data-id="${o.id}">אישור ושליחה לרכש</button>` : ''}${o.status !== 'handled' ? `<button class="btn small" data-act="edit" data-id="${o.id}">עריכה</button>` : ''}<button class="btn small" data-act="copy" data-id="${o.id}">שכפול</button>`}
     </div>
     ${buy ? sendBoxHTML(o) : ''}
     <div id="copyBox"></div>
@@ -960,6 +973,12 @@ document.addEventListener('click', e => {
     case 'del':
       if (S.armed !== id) { S.armed = id; renderOrders(); break; }
       S.armed = null; write(db => db.doc('orders/' + id).delete(), 'הטיוטה נמחקה'); break;
+    case 'approve': {
+      const o = S.orders.find(x => x.id === id); if (!o || !isBreadDraft(o)) break;
+      const now = new Date().toISOString();
+      write(db => db.doc('orders/' + id).update({ status: 'sent', sentAt: now, updatedAt: now }), `הזמנה ${o.num} אושרה ונשלחה לרכש`);
+      break;
+    }
     case 'handle': write(db => db.doc('orders/' + id).update({ status: 'handled', handledAt: new Date().toISOString() }), 'סומנה כטופלה'); break;
     case 'unhandle': write(db => db.doc('orders/' + id).update({ status: 'viewed', handledAt: null }), 'הוחזרה לפתוחות'); break;
     case 'xlsx': { const o = S.orders.find(x => x.id === id); if (o) exportOrders([o], `הזמנה ${o.num} אספקה ${dmy(o.delivery).replace(/\//g, '-')}.xlsx`); break; }
