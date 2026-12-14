@@ -1077,7 +1077,16 @@ connect();
 </script>
 
 <script>
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+// רענון אוטומטי: כשעולה גרסה חדשה לאתר, הטלפון טוען אותה מעצמו בפתיחה, בלי לסגור ולפתוח שוב
+if ('serviceWorker' in navigator) {
+  let hadSW = !!navigator.serviceWorker.controller, reloaded = false;   // בהתקנה הראשונה אין מה לרענן
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !reloaded) { reloaded = true; location.reload(); } hadSW = true; });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    const check = () => reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+    setInterval(check, 30 * 60 * 1000);
+  }).catch(() => {});
+}
 </script>
 </body>
 </html>
